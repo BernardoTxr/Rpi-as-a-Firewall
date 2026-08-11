@@ -22,6 +22,15 @@ ip link set "$IFACE" up
 echo "==> Verifying link to the Raspberry Pi (192.168.50.1) ..."
 ping -c 2 -W 2 192.168.50.1 || echo "  (no reply yet - check the cable / RPi)"
 
+echo "==> Freeing port 80 (stopping apache2 / nginx if running) ..."
+for svc in apache2 nginx; do
+    if systemctl is-active --quiet "$svc" 2>/dev/null; then
+        systemctl stop "$svc"
+        systemctl disable "$svc"
+        echo "    Stopped and disabled $svc."
+    fi
+done
+
 echo "==> Starting HTTP server on port 80 (Ctrl+C to stop) ..."
 echo "    Dashboard: open http://192.168.50.1:8501 in a browser."
 exec python3 -m http.server 80
