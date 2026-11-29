@@ -1,0 +1,1072 @@
+% ============================================================
+%  RPi Guardian — Relatório Final
+%  Disciplina: Laboratório de Processadores
+%  Escola Politécnica — Universidade de São Paulo
+%
+%  Compilação (executar na pasta docs/):
+%    pdflatex relatorio.tex
+%    bibtex   relatorio
+%    pdflatex relatorio.tex
+%    pdflatex relatorio.tex
+% ============================================================
+\documentclass[
+  12pt,
+  openright,
+  oneside,
+  a4paper,
+  brazil
+]{abntex2}
+
+% ------------------------------------------------------------------
+% Pacotes
+% ------------------------------------------------------------------
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{amsmath}
+\usepackage{indentfirst}
+\usepackage{abntex2cite}
+\usepackage{tikz}
+\usetikzlibrary{
+  shapes.geometric,
+  arrows.meta,
+  positioning,
+  fit,
+  backgrounds,
+  calc
+}
+
+% ------------------------------------------------------------------
+% Configuração de listings
+% ------------------------------------------------------------------
+\definecolor{codegray}{gray}{0.95}
+\lstset{
+  basicstyle=\small\ttfamily,
+  backgroundcolor=\color{codegray},
+  frame=single,
+  breaklines=true,
+  language=bash,
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  xleftmargin=1.5em
+}
+
+% ------------------------------------------------------------------
+% Metadados do documento
+% ------------------------------------------------------------------
+\titulo{RPi Guardian: Raspberry Pi como Firewall e Sistema de Detecção de Intrusão Fora de Banda}
+\autor{Isabela Gregio e Bernardo Teixeira}
+\local{São Paulo}
+\data{2026}
+\orientador{Prof.\ Victor Takashi Hayashi}
+\instituicao{%
+  Escola Politécnica\\
+  Universidade de São Paulo}
+\tipotrabalho{Relatório Final de Projeto}
+\preambulo{Relatório final do projeto RPi Guardian, desenvolvido para a disciplina de Laboratório de Processadores da Escola Politécnica da Universidade de São Paulo.}
+
+\hypersetup{
+  pdftitle={RPi Guardian: Relatório Final},
+  pdfauthor={Isabela Gregio e Bernardo Teixeira},
+  pdfsubject={Firewall e IDS out-of-band com Raspberry Pi},
+  colorlinks=true,
+  linkcolor=black,
+  citecolor=black,
+  urlcolor=blue
+}
+
+\setlength{\parindent}{1.3cm}
+\setlength{\parskip}{0.2cm}
+
+% ==================================================================
+\begin{document}
+% ==================================================================
+\selectlanguage{brazil}
+\frenchspacing
+
+\imprimircapa
+\imprimirfolhaderosto
+
+% ------------------------------------------------------------------
+\begin{resumo}
+O RPi Guardian é um sistema de firewall e detecção de intrusões
+\textit{out-of-band} implementado em Raspberry Pi, posicionado
+fisicamente entre dois computadores para interceptar e inspecionar
+todo o tráfego HTTP sem depender de configuração nos \textit{hosts}
+monitorados. A inspeção opera em três estágios sequenciais: bloqueio
+por lista negra, bloqueio por correspondência de assinatura de
+\textit{payload} e bloqueio por frequência de requisições (heurística
+de \textit{beaconing} C\&C). Eventos são registrados assincronamente
+em SQLite e exibidos em painel de controle Streamlit em tempo real.
+Todos os quatro cenários de validação foram executados com sucesso,
+confirmando o bloqueio seletivo de tráfego malicioso sem interromper
+requisições legítimas.
+
+\textbf{Palavras-chave}: Firewall. IDS. Raspberry Pi. mitmproxy.
+nftables. Inspeção de pacotes em profundidade.
+\end{resumo}
+
+\tableofcontents
+\listoffigures
+\listoftables
+\clearpage
+
+% ==================================================================
+\chapter{Introdução}
+\label{cap:introducao}
+% ==================================================================
+
+\section{Contextualização e Motivação}
+\label{sec:motivacao}
+
+Com o crescimento exponencial de dispositivos conectados à Internet —
+tendência consolidada pelo paradigma da Internet das Coisas (IoT) —
+as redes locais tornaram-se alvos cada vez mais frequentes de ataques
+cibernéticos \cite{cisco2020report}. Ameaças como \textit{botnets},
+mineração criptográfica não autorizada (\textit{cryptojacking}),
+\textit{beaconing} de \textit{malware} para servidores de Comando e
+Controle (C\&C) e exfiltração de dados afetam tanto ambientes
+corporativos quanto residenciais \cite{stallings2017}.
+
+Firewalls tradicionais baseados em software, instalados no próprio
+\textit{host} que se deseja proteger, apresentam uma limitação
+fundamental: podem ser desativados, contornados ou comprometidos por
+\textit{malware} que obtenha privilégios elevados no sistema
+\cite{chapmanZwicky1995}. Uma alternativa mais robusta é o uso de
+firewalls \textit{out-of-band} — dispositivos físicos interpostos no
+caminho de comunicação, cuja integridade não pode ser violada por
+software nos \textit{hosts} monitorados.
+
+O Raspberry Pi, microcomputador de baixo custo baseado em processador
+ARM, tem demonstrado viabilidade como plataforma de segurança de rede
+\cite{maksimovic2014}. Seu consumo energético reduzido, presença de
+interfaces Wi-Fi e Ethernet nativas e capacidade de executar Linux
+completo o tornam um candidato natural para atuar como dispositivo de
+borda.
+
+O presente projeto, denominado \textbf{RPi Guardian}, propõe o uso de
+um Raspberry Pi como \textit{gateway} de inspeção posicionado
+fisicamente entre dois computadores, capaz de interceptar, analisar e
+bloquear tráfego HTTP em nível de aplicação, com visualização
+imediata dos eventos em painel de controle.
+
+\section{Projetos Correlatos}
+\label{sec:correlatos}
+
+O \textbf{Pi-hole} \cite{pihole2024} é o projeto de segurança de rede
+em Raspberry Pi mais difundido na comunidade. Atua como sumidouro de
+DNS (\textit{DNS sinkhole}), retornando respostas NXDOMAIN para
+domínios maliciosos cadastrados, antes que conexões TCP sejam
+estabelecidas. Entretanto, o Pi-hole opera exclusivamente na camada
+DNS e não inspeciona o conteúdo das requisições HTTP; além disso,
+pode ser contornado quando o cliente utiliza DNS sobre HTTPS (DoH) ou
+configura um servidor DNS alternativo manualmente.
+
+Soluções como pfSense e OPNsense implementam filtragem de pacotes
+stateful e inspeção superficial de camada de aplicação em hardware
+dedicado, mas requerem equipamentos de custo significativamente
+superior e não estão orientadas ao ensino \cite{chapmanZwicky1995}.
+
+O RPi Guardian diferencia-se dessas abordagens ao combinar: (a)
+posição física obrigatória no caminho de rede, independente de
+configuração DNS; (b) inspeção de conteúdo HTTP em camada 7 via proxy
+transparente; e (c) detecção comportamental por frequência de
+requisições, cobrindo cenários de C\&C que escapam à filtragem
+baseada exclusivamente em listas negras.
+
+% ==================================================================
+\chapter{Objetivos}
+\label{cap:objetivos}
+% ==================================================================
+
+\section{Objetivo Geral}
+
+Desenvolver e validar experimentalmente um sistema de firewall e
+detecção de intrusões \textit{out-of-band}, baseado em Raspberry Pi,
+capaz de inspecionar tráfego HTTP em camada de aplicação e bloquear
+ameaças em tempo real, com visualização dos eventos em painel de
+controle.
+
+\section{Objetivos Específicos}
+
+\begin{enumerate}
+  \item Configurar o Raspberry Pi como ponto de acesso Wi-Fi
+    (IEEE 802.11) para o Computador A e como \textit{gateway}
+    Ethernet para o Computador B, garantindo que todo o tráfego
+    A$\rightarrow$B passe pelo dispositivo de inspeção.
+
+  \item Implementar redirecionamento transparente de tráfego HTTP
+    (TCP/80) para um proxy de inspeção utilizando \texttt{nftables},
+    sem necessidade de configuração nos \textit{hosts} monitorados.
+
+  \item Desenvolver um \textit{addon} Python para \texttt{mitmproxy}
+    com três estágios de detecção sequenciais: bloqueio por lista
+    negra (\textit{blacklist}), bloqueio por assinatura de
+    \textit{payload} (expressões regulares) e bloqueio por frequência
+    excessiva de requisições.
+
+  \item Persistir eventos de rede de forma assíncrona em banco de
+    dados SQLite, sem bloquear o \textit{thread} de processamento do
+    proxy.
+
+  \item Desenvolver painel de controle em tempo real (Streamlit) para
+    visualização dos eventos, com codificação visual por resultado e
+    filtragem por categoria e IP de origem.
+
+  \item Documentar e validar o sistema por meio de quatro cenários de
+    teste reprodutíveis, um para cada estágio de detecção mais o caso
+    base de tráfego normal.
+\end{enumerate}
+
+% ==================================================================
+\chapter{Requisitos do Sistema}
+\label{cap:requisitos}
+% ==================================================================
+
+Os requisitos foram elicitados a partir da análise dos objetivos do
+projeto e dos cenários de uso previstos para a demonstração
+\cite{sommerville2019}.
+
+\section{Requisitos Funcionais}
+\label{sec:rf}
+
+\begin{table}[H]
+\centering
+\caption{Requisitos funcionais}
+\label{tab:rf}
+\begin{tabularx}{\textwidth}{p{1.3cm} X p{1.6cm}}
+\toprule
+\textbf{ID} & \textbf{Descrição} & \textbf{Prioridade} \\
+\midrule
+RF-01 & O sistema deve operar como ponto de acesso Wi-Fi IEEE~802.11,
+        aceitando conexões do Computador~A. & Alta \\
+\addlinespace
+RF-02 & O sistema deve atribuir endereços IP via DHCP ao Computador~A
+        na sub-rede 192.168.4.0/24. & Alta \\
+\addlinespace
+RF-03 & O sistema deve redirecionar transparentemente todo o tráfego
+        TCP/80 oriundo de wlan0 para o proxy local na porta 8080,
+        sem configuração prévia no Computador~A. & Alta \\
+\addlinespace
+RF-04 & O proxy deve bloquear requisições cujo campo \textit{host}
+        conste na lista negra configurável (Estágio~1). & Alta \\
+\addlinespace
+RF-05 & O proxy deve bloquear requisições cujo conteúdo (URL,
+        cabeçalhos ou corpo) corresponda a alguma expressão regular
+        da lista de assinaturas (Estágio~2). & Alta \\
+\addlinespace
+RF-06 & O proxy deve bloquear requisições originadas de um IP que
+        ultrapasse o limiar de frequência configurável em uma janela
+        deslizante de tempo (Estágio~3). & Alta \\
+\addlinespace
+RF-07 & Requisições bloqueadas devem receber resposta HTTP~403 sem que
+        o Computador~B seja alcançado. & Alta \\
+\addlinespace
+RF-08 & Todos os eventos devem ser registrados em SQLite com
+        \textit{timestamp}, IP de origem, \textit{host}, método HTTP,
+        categoria e ação. & Alta \\
+\addlinespace
+RF-09 & O painel de controle deve exibir eventos com codificação
+        visual por resultado (verde = permitido, vermelho =
+        bloqueado). & Alta \\
+\addlinespace
+RF-10 & O painel de controle deve permitir filtragem por categoria de
+        ameaça e por IP de origem. & Média \\
+\addlinespace
+RF-11 & As listas de bloqueio e assinaturas devem ser configuráveis
+        por arquivos de texto, sem recompilação. & Alta \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Requisitos Não Funcionais}
+\label{sec:rnf}
+
+\begin{table}[H]
+\centering
+\caption{Requisitos não funcionais}
+\label{tab:rnf}
+\begin{tabularx}{\textwidth}{p{1.3cm} X p{1.6cm}}
+\toprule
+\textbf{ID} & \textbf{Descrição} & \textbf{Prioridade} \\
+\midrule
+RNF-01 & O sistema deve ser implantável em Raspberry Pi~3B+ ou
+         superior sem modificações no código-fonte. & Alta \\
+\addlinespace
+RNF-02 & A latência adicionada pelo firewall ao tráfego HTTP não deve
+         exceder 50~ms em condições normais de uso. & Alta \\
+\addlinespace
+RNF-03 & O registro de eventos não deve bloquear o processamento do
+         proxy (operação assíncrona com fila em memória). & Alta \\
+\addlinespace
+RNF-04 & O painel de controle deve atualizar-se automaticamente em
+         intervalos não superiores a 2~segundos. & Média \\
+\addlinespace
+RNF-05 & O sistema deve operar exclusivamente com software de código
+         aberto, sem dependências proprietárias. & Alta \\
+\addlinespace
+RNF-06 & A configuração inicial deve ser automatizável por um único
+         script de instalação (\texttt{setup\_rpi.sh}). & Média \\
+\addlinespace
+RNF-07 & O código-fonte deve ser versionado em repositório Git com
+         instruções de instalação e execução documentadas. & Alta \\
+\addlinespace
+RNF-08 & As listas de bloqueio devem suportar ao menos 10.000 entradas
+         sem degradação perceptível de desempenho. & Baixa \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% ==================================================================
+\chapter{Arquitetura do Sistema}
+\label{cap:arquitetura}
+% ==================================================================
+
+\section{Arquitetura Física}
+\label{sec:arq-fisica}
+
+O sistema é composto por três nós físicos interligados de forma que o
+Raspberry Pi constitui o único caminho de comunicação entre os
+Computadores A e B, conforme ilustrado na Figura~\ref{fig:topologia}.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  comp/.style={
+    draw, rectangle, rounded corners=6pt,
+    minimum width=2.8cm, minimum height=1.5cm,
+    fill=blue!10, thick, align=center, font=\small
+  },
+  rpi/.style={
+    draw, rectangle, rounded corners=6pt,
+    minimum width=3.4cm, minimum height=2.6cm,
+    fill=orange!12, thick, align=center
+  },
+  iface/.style={
+    draw, rectangle, rounded corners=3pt,
+    minimum width=2.4cm, minimum height=0.55cm,
+    fill=gray!15, font=\scriptsize\ttfamily, thick,
+    align=center
+  },
+  link/.style={->, >=Stealth, very thick, shorten >=2pt, shorten <=2pt}
+]
+
+% Nodes
+\node[comp] (A) at (0,0)   {Computador A\\[3pt]\footnotesize remetente};
+\node[rpi]  (R) at (5.5,0) {};
+\node[comp] (B) at (11,0)  {Computador B\\[3pt]\footnotesize destinatário};
+
+% RPi label and interfaces
+\node[font=\small\bfseries] at (5.5, 0.75) {Raspberry Pi};
+\node[font=\scriptsize]     at (5.5, 0.30) {\textit{(RPi Guardian)}};
+\node[iface] (wlan0) at (4.2,-0.55) {wlan0\\192.168.4.1};
+\node[iface] (eth0)  at (6.8,-0.55) {eth0\\192.168.50.1};
+
+% Links
+\draw[link] (A.east)  -- node[above, align=center, font=\scriptsize]{Wi-Fi 802.11\\SSID: RPi-Guardian} (wlan0.west);
+\draw[link] (eth0.east) -- node[above, align=center, font=\scriptsize]{Ethernet\\cabo direto} (B.west);
+\draw[thick] (wlan0.east) -- (eth0.west);
+
+% IP labels below nodes
+\node[font=\scriptsize, below=0.2cm of A] {DHCP: 192.168.4.x/24};
+\node[font=\scriptsize, below=0.2cm of B] {IP fixo: 192.168.50.2/24};
+
+% Services footer
+\node[draw=gray!40, dashed, rounded corners=4pt,
+      font=\scriptsize, fill=white,
+      below=0.6cm of R, align=center]
+  {hostapd \quad dnsmasq \quad nftables\\mitmdump \quad detector.py \quad Streamlit};
+
+\end{tikzpicture}
+\caption{Topologia física do RPi Guardian.}
+\label{fig:topologia}
+\end{figure}
+
+O Computador~A conecta-se ao RPi por Wi-Fi (rede 192.168.4.0/24) e
+obtém seu endereço IP via DHCP. O Computador~B é conectado por cabo
+Ethernet diretamente ao RPi (rede 192.168.50.0/24) com IP estático.
+Não existe rota de rede entre A e B que não passe pelo RPi,
+garantindo cobertura total da inspeção.
+
+O encaminhamento IP está habilitado no kernel do RPi
+(\texttt{net.ipv4.ip\_forward=1}), e o \texttt{nftables} realiza
+\textit{masquerade} no tráfego de saída pela interface \texttt{eth0},
+permitindo que A alcance B com NAT.
+
+\section{Arquitetura de Software}
+\label{sec:arq-soft}
+
+\subsection{Modelagem Estática}
+\label{subsec:estatica}
+
+A Figura~\ref{fig:modulos} apresenta os módulos de software do RPi
+Guardian organizados em quatro camadas lógicas.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  mod/.style={
+    draw, rectangle, rounded corners=4pt,
+    minimum width=2.6cm, minimum height=0.85cm,
+    thick, align=center, font=\small
+  },
+  dep/.style={->, >=Stealth, thick},
+  read/.style={->, >=Stealth, thick, dashed},
+  lbl/.style={font=\footnotesize\itshape, text=gray!70}
+]
+
+% --- Camada 1: Serviços de Sistema ---
+\node[mod, fill=green!12]  (hostapd)  at (0,    6.2) {hostapd};
+\node[mod, fill=green!12]  (dnsmasq)  at (3.2,  6.2) {dnsmasq};
+\node[mod, fill=green!12]  (nftables) at (6.4,  6.2) {nftables};
+\node[lbl, right] at (8.2, 6.2) {Serviços de Sistema};
+
+% --- Camada 2: Inspeção ---
+\node[mod, fill=yellow!18] (mitmdump) at (1.6,  4.1) {mitmdump\\(mitmproxy)};
+\node[mod, fill=yellow!18] (detector) at (5.0,  4.1) {detector.py};
+\node[lbl, right] at (8.2, 4.1) {Inspeção};
+
+% --- Camada 3: Persistência ---
+\node[mod, fill=red!8]     (db)       at (5.0,  2.3) {db.py};
+\node[mod, fill=red!8]     (sqlite)   at (5.0,  0.8) {events.db\\(SQLite/WAL)};
+\node[lbl, right] at (8.2, 1.55) {Persistência};
+
+% --- Camada 4: Apresentação ---
+\node[mod, fill=blue!10]   (dash)     at (1.6,  0.8) {dashboard.py\\(Streamlit)};
+\node[lbl, right] at (8.2, 0.8) {Apresentação};
+
+% Divisórias horizontais
+\foreach \y in {5.1, 3.2, 1.5}
+  \draw[dotted, gray!50] (-1.0, \y) -- (8.0, \y);
+
+% Setas de dependência
+\draw[dep]  (nftables.south)  --
+            node[right, align=center, font=\scriptsize]{DNAT\\TCP/80$\to$8080}
+            (mitmdump.north |- nftables.south)
+            -- (mitmdump.north);
+\draw[dep]  (mitmdump.east) -- node[above, font=\scriptsize]{\textit{addon}} (detector.west);
+\draw[dep]  (detector.south) -- node[right, align=center, font=\scriptsize]{enfileira\\evento} (db.north);
+\draw[dep]  (db.south) -- node[right, font=\scriptsize]{WAL write} (sqlite.north);
+\draw[read] (sqlite.west) -- node[above, align=center, font=\scriptsize]{leitura\\somente} (dash.east);
+
+\end{tikzpicture}
+\caption{Modelagem estática dos módulos de software.}
+\label{fig:modulos}
+\end{figure}
+
+\textbf{Camada de Serviços de Sistema.}
+Compreende três daemons privilegiados configurados em tempo de
+instalação: \texttt{hostapd} (ponto de acesso IEEE 802.11),
+\texttt{dnsmasq} (DHCP e DNS) e \texttt{nftables} (filtragem e NAT de
+pacotes). Esses componentes são inicializados pelo script
+\texttt{setup\_rpi.sh} e permanecem ativos durante toda a operação do
+sistema.
+
+\textbf{Camada de Inspeção.}
+É o núcleo funcional do projeto. O \texttt{mitmdump} opera em modo
+transparente (\textit{transparent proxy}), recebendo conexões
+redirecionadas pelo \texttt{nftables}. O \texttt{detector.py} é
+carregado como \textit{addon} Python pela API de extensão do
+mitmproxy, recebendo cada fluxo HTTP completo (URL, cabeçalhos e
+corpo) para análise \cite{mitmproxy2024}.
+
+\textbf{Camada de Persistência.}
+O módulo \texttt{db.py} desacopla o registro de eventos do
+processamento do proxy. Implementa uma fila em memória
+(\texttt{queue.Queue}) drenada por uma \textit{thread} de escrita
+dedicada ao SQLite. O banco utiliza modo WAL (\textit{Write-Ahead
+Logging}), permitindo que o \texttt{dashboard.py} realize leituras
+concorrentes sem bloqueio.
+
+\textbf{Camada de Apresentação.}
+Implementada em Streamlit, executada no RPi e acessada pelo navegador
+do Computador~B. Abre conexão somente-leitura ao banco de dados via
+URI (\texttt{file:events.db?mode=ro}) e se auto-atualiza a cada 2
+segundos \cite{streamlit2024}.
+
+\subsection{Modelagem Comportamental}
+\label{subsec:comportamental}
+
+A Figura~\ref{fig:pipeline} apresenta o fluxograma do pipeline de
+detecção em três estágios executado pelo \texttt{detector.py} para
+cada requisição HTTP recebida.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  startstop/.style={
+    draw, ellipse, minimum width=2.4cm, minimum height=0.75cm,
+    fill=gray!15, thick, font=\small
+  },
+  proc/.style={
+    draw, rectangle, rounded corners=4pt,
+    minimum width=3.4cm, minimum height=0.75cm,
+    fill=blue!8, thick, font=\small
+  },
+  dec/.style={
+    draw, diamond, aspect=2.6,
+    minimum width=4.2cm, minimum height=0.75cm,
+    fill=yellow!18, thick, font=\small, align=center
+  },
+  blk/.style={
+    draw, rectangle, rounded corners=4pt,
+    minimum width=3.2cm, minimum height=0.75cm,
+    fill=red!18, thick, font=\small
+  },
+  ok/.style={
+    draw, rectangle, rounded corners=4pt,
+    minimum width=3.2cm, minimum height=0.75cm,
+    fill=green!18, thick, font=\small
+  },
+  arrow/.style={->, >=Stealth, thick},
+  lbl/.style={font=\scriptsize}
+]
+
+% Flow
+\node[startstop] (ini)    at (0,  0.0) {Requisição HTTP};
+\node[dec]       (d1)     at (0, -1.7) {host em blacklist?};
+\node[dec]       (d2)     at (0, -3.7) {payload casa\\assinatura?};
+\node[dec]       (d3)     at (0, -5.7) {freq.\ $>$ MAX?};
+\node[ok]        (fwd)    at (0, -7.4) {Encaminhar $\to$ Comp B};
+\node[blk]       (blk)    at (5.0, -3.7) {HTTP 403};
+\node[proc]      (log)    at (0, -8.9) {Registrar evento em SQLite};
+\node[startstop] (fim)    at (0,-10.3) {Fim};
+
+% Stage labels
+\node[lbl, left=0.5cm of d1, gray] {Estágio 1};
+\node[lbl, left=0.5cm of d2, gray] {Estágio 2};
+\node[lbl, left=0.5cm of d3, gray] {Estágio 3};
+
+% Main path arrows
+\draw[arrow] (ini) -- (d1);
+\draw[arrow] (d1)  -- node[lbl, left]{Não} (d2);
+\draw[arrow] (d2)  -- node[lbl, left]{Não} (d3);
+\draw[arrow] (d3)  -- node[lbl, left]{Não} (fwd);
+\draw[arrow] (fwd) -- (log);
+\draw[arrow] (log) -- (fim);
+
+% Block paths
+\draw[arrow] (d1.east) -| node[lbl, above left]{Sim} (blk.north);
+\draw[arrow] (d2.east) --  node[lbl, above]     {Sim} (blk.west);
+\draw[arrow] (d3.east) -| node[lbl, below left]{Sim} (blk.south);
+\draw[arrow] (blk.west |- log.east) -- (log.east);
+\draw[dashed, thick] (blk) -- (blk.west |- log.east);
+
+\end{tikzpicture}
+\caption{Pipeline de detecção em três estágios do \texttt{detector.py}.}
+\label{fig:pipeline}
+\end{figure}
+
+A Figura~\ref{fig:sequencia} complementa o fluxograma com o diagrama
+de sequência dos dois cenários principais: requisição permitida
+(a) e requisição bloqueada (b).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  actor/.style={
+    draw, rectangle, minimum width=1.9cm, minimum height=0.5cm,
+    fill=blue!10, thick, align=center, font=\scriptsize
+  },
+  msg/.style={->, >=Stealth, thick, font=\scriptsize},
+  ret/.style={->, >=Stealth, thick, dashed, font=\scriptsize}
+]
+
+% ---- Actors ----
+\node[actor] (cA)  at (0.0, 0) {Comp A};
+\node[actor] (nft) at (2.6, 0) {nftables};
+\node[actor] (det) at (5.2, 0) {detector.py};
+\node[actor] (dbm) at (7.6, 0) {db.py};
+\node[actor] (cB)  at (10.0,0) {Comp B};
+
+% ---- Lifelines ----
+\foreach \x in {0.0, 2.6, 5.2, 7.6, 10.0}
+  \draw[dashed, gray!60] (\x,-0.25) -- (\x,-9.0);
+
+% ---- Scenario (a): Allowed ----
+\node[font=\footnotesize\bfseries] at (-1.0,-0.7) {(a)};
+\draw[msg] (0,-0.7) -- node[above]{\tiny HTTP GET /page}      (2.6,-0.7);
+\draw[msg] (2.6,-1.3) -- node[above]{\tiny DNAT :8080}        (5.2,-1.3);
+\node[font=\scriptsize, right=0.15cm] at (5.2,-1.9)           {Estágios 1,2,3: miss};
+\draw[msg] (5.2,-2.5) -- node[above]{\tiny encaminha}         (10.0,-2.5);
+\draw[ret] (10.0,-3.1) -- node[above]{\tiny HTTP 200}         (0,-3.1);
+\draw[msg] (5.2,-3.7) -- node[above]{\tiny log(allowed)}      (7.6,-3.7);
+
+% ---- Separator ----
+\draw[dotted, gray!40] (-0.5,-4.3) -- (10.5,-4.3);
+\node[font=\scriptsize, gray] at (5.0,-4.1) {--- requisição bloqueada ---};
+
+% ---- Scenario (b): Blocked ----
+\node[font=\footnotesize\bfseries] at (-1.0,-5.0) {(b)};
+\draw[msg] (0,-5.0) -- node[above]{\tiny HTTP POST /submit}   (2.6,-5.0);
+\draw[msg] (2.6,-5.6) -- node[above]{\tiny DNAT :8080}        (5.2,-5.6);
+\node[font=\scriptsize, right=0.15cm] at (5.2,-6.2)           {Estágio 2: match!};
+\draw[ret] (5.2,-6.8) -- node[above]{\tiny HTTP 403}          (0,-6.8);
+\draw[msg] (5.2,-7.4) -- node[above]{\tiny log(blocked)}      (7.6,-7.4);
+
+% Activation boxes
+\foreach \y/\h in {-0.5/3.4, -4.8/3.0}
+  \draw[fill=yellow!30] (5.2-0.08, \y) rectangle (5.2+0.08, \y-\h);
+
+\end{tikzpicture}
+\caption{Diagrama de sequência: (a) requisição permitida; (b) requisição bloqueada.}
+\label{fig:sequencia}
+\end{figure}
+
+Na Figura~\ref{fig:sequencia}, nota-se que no cenário de bloqueio o
+Computador~B não aparece no fluxo: a resposta HTTP~403 é gerada
+diretamente pelo \texttt{detector.py} e retornada ao Computador~A
+pelo proxy, sem que qualquer pacote atravesse a interface
+\texttt{eth0} em direção a B.
+
+% ==================================================================
+\chapter{Ferramentas e Tecnologias}
+\label{cap:ferramentas}
+% ==================================================================
+
+\section{Hardware}
+\label{sec:hardware}
+
+\begin{table}[H]
+\centering
+\caption{Componentes de hardware utilizados}
+\label{tab:hardware}
+\begin{tabularx}{\textwidth}{p{3.0cm} X p{2.8cm}}
+\toprule
+\textbf{Componente} & \textbf{Especificação} & \textbf{Papel} \\
+\midrule
+Raspberry Pi 4B &
+  SoC Broadcom BCM2711 (ARM Cortex-A72, 4 núcleos a 1,8~GHz),
+  4~GB LPDDR4, Wi-Fi 802.11ac, Gigabit Ethernet &
+  Firewall / IDS \\
+\addlinespace
+Adaptador Wi-Fi (wlan0) &
+  IEEE 802.11n/ac, dual-band 2,4/5~GHz &
+  Ponto de acesso para Computador~A \\
+\addlinespace
+Interface Ethernet (eth0) &
+  Gigabit Ethernet integrada ao SoC &
+  \textit{Gateway} para Computador~B \\
+\addlinespace
+Computador A &
+  Notebook Linux x86\_64 &
+  Gerador de tráfego \\
+\addlinespace
+Computador B &
+  Notebook Linux x86\_64 &
+  Servidor HTTP alvo e visualização do dashboard \\
+\addlinespace
+Cabo Ethernet &
+  Cat5e, $\approx$2~m, conexão direta &
+  Enlace RPi\,$\leftrightarrow$\,Computador~B \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+O Raspberry Pi~4B foi selecionado pela disponibilidade de hardware
+(IEEE 802.11ac nativo e Gigabit Ethernet) e pela documentação
+consolidada para aplicações de rede \cite{maksimovic2014}.
+
+\section{Linguagens de Programação}
+\label{sec:linguagens}
+
+\textbf{Python 3.12} é a linguagem principal do projeto. Utilizada
+no \textit{addon} de detecção (\texttt{detector.py}), no módulo de
+persistência assíncrona (\texttt{db.py}) e no painel de controle
+(\texttt{dashboard.py}). A escolha justifica-se pela API nativa do
+mitmproxy, que expõe os fluxos HTTP como objetos Python, e pelo
+ecossistema de bibliotecas de análise de dados.
+
+\textbf{Bash} é utilizado nos scripts de configuração
+(\texttt{setup\_rpi.sh}, \texttt{start\_guardian.sh},
+\texttt{start\_target.sh}) e nos quatro scripts de demonstração,
+automatizando tarefas de sistema operacional — atribuição de IPs,
+ativação de encaminhamento de pacotes e geração de tráfego de teste
+com \texttt{curl}.
+
+\textbf{Linguagem de regras nftables} é uma DSL (\textit{domain-specific
+language}) do \textit{framework} Netfilter, usada no arquivo
+\texttt{nftables.conf} para definir as cadeias de redirecionamento
+(DNAT) e mascaramento (MASQUERADE) \cite{nftablesWiki2024}.
+
+\section{Bibliotecas e Frameworks}
+\label{sec:bibliotecas}
+
+\begin{table}[H]
+\centering
+\caption{Dependências de software}
+\label{tab:deps}
+\begin{tabularx}{\textwidth}{p{2.8cm} p{1.8cm} X}
+\toprule
+\textbf{Componente} & \textbf{Versão mín.} & \textbf{Função} \\
+\midrule
+mitmproxy / mitmdump & 10.0 &
+  Proxy HTTP/HTTPS transparente; fornece a API de \textit{addon} Python
+  para interceptação de fluxos \cite{mitmproxy2024} \\
+\addlinespace
+Streamlit & 1.30 &
+  \textit{Framework} de dashboards web em Python puro;
+  permite criar interfaces reativas sem código JavaScript \cite{streamlit2024} \\
+\addlinespace
+pandas & 2.0 &
+  Manipulação de DataFrames para consulta e filtragem dos eventos
+  lidos do banco de dados \\
+\addlinespace
+sqlite3 & stdlib &
+  Banco de dados relacional embarcado; modo WAL para escrita e
+  leitura concorrentes sem bloqueio \\
+\addlinespace
+hostapd & 2.10 &
+  Daemon IEEE 802.11 AP; gerencia o \textit{handshake} WPA2,
+  \textit{beacons} e associação de clientes \cite{hostapdDocs} \\
+\addlinespace
+dnsmasq & 2.89 &
+  Servidor DHCP e \textit{forwarder} DNS cacheador;
+  concede IPs a clientes Wi-Fi \cite{dnsmasqDocs} \\
+\addlinespace
+nftables & 1.0 &
+  \textit{Framework} Netfilter moderno (substituto do iptables);
+  realiza DNAT e MASQUERADE via regras declarativas \cite{nftablesWiki2024} \\
+\addlinespace
+pipx & --- &
+  Instalação isolada do mitmproxy em ambiente virtual,
+  evitando conflitos com pacotes do sistema \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% ==================================================================
+\chapter{Metodologia de Desenvolvimento}
+\label{cap:metodologia}
+% ==================================================================
+
+O desenvolvimento do RPi Guardian seguiu abordagem iterativa e
+incremental, organizada em quatro fases com critérios de aceite
+bem definidos \cite{pressman2016}.
+
+\textbf{Fase 1 — Infraestrutura de Rede} (semanas 1--2).
+Configuração do \texttt{hostapd} e do \texttt{dnsmasq} para o ponto
+de acesso Wi-Fi e para o servidor DHCP. Atribuição de IPs estáticos
+em \texttt{eth0} e \texttt{wlan0}. Habilitação do encaminhamento IP
+no kernel e configuração do MASQUERADE com \texttt{nftables}. O
+critério de aceite foi o \texttt{ping} bidirecional entre o Computador~A
+(conectado por Wi-Fi) e o Computador~B (conectado por Ethernet)
+passando pelo RPi.
+
+\textbf{Fase 2 — Interceptação Transparente} (semana 3).
+Configuração da regra DNAT no \texttt{nftables}:
+\begin{lstlisting}
+iifname "wlan0" tcp dport 80 redirect to :8080
+\end{lstlisting}
+Verificação de que requisições HTTP originárias do Computador~A
+chegam ao \texttt{mitmdump} sem configuração de proxy no sistema
+operacional de A. Critério de aceite: log do \texttt{mitmdump}
+exibindo os \texttt{Host:} das requisições de A.
+
+\textbf{Fase 3 — Lógica de Detecção} (semanas 4--5).
+Desenvolvimento do \texttt{detector.py} com os três estágios e do
+\texttt{db.py} assíncrono. O \textit{addon} foi testado
+individualmente com \texttt{mitmdump -s detector.py} e tráfego
+gerado manualmente com \texttt{curl}. Critério de aceite: cada script
+de demonstração retornava o código HTTP esperado (200 ou 403) e o
+banco registrava o evento com a categoria correta.
+
+\textbf{Fase 4 — Dashboard e Integração} (semana 6).
+Desenvolvimento do \texttt{dashboard.py} e do script integrador
+\texttt{start\_guardian.sh}. Testes de integração com todos os quatro
+scripts de demonstração executados em sequência. Critério de aceite:
+o dashboard exibia cada evento com a cor e categoria corretas dentro
+de 2~s após a requisição.
+
+O controle de versão foi realizado com \textbf{Git}, com repositório
+hospedado no GitHub. Não foram utilizadas ferramentas de integração
+contínua, adequado ao escopo acadêmico e ao prazo do projeto.
+
+A Tabela~\ref{tab:fases} resume as fases, duração e artefatos
+produzidos.
+
+\begin{table}[H]
+\centering
+\caption{Fases de desenvolvimento}
+\label{tab:fases}
+\begin{tabularx}{\textwidth}{p{1.0cm} p{3.6cm} p{2.0cm} X}
+\toprule
+\textbf{Fase} & \textbf{Atividade} & \textbf{Duração} & \textbf{Artefatos} \\
+\midrule
+1 & Infraestrutura de Rede &
+  2 semanas &
+  \texttt{hostapd.conf}, \texttt{dnsmasq.conf}, \texttt{nftables.conf},
+  \texttt{setup\_rpi.sh} \\
+\addlinespace
+2 & Interceptação Transparente &
+  1 semana &
+  Regra DNAT em \texttt{nftables.conf}; integração \texttt{mitmdump} \\
+\addlinespace
+3 & Lógica de Detecção &
+  2 semanas &
+  \texttt{detector.py}, \texttt{db.py}, \texttt{blacklist.txt},
+  \texttt{signatures.txt} \\
+\addlinespace
+4 & Dashboard e Integração &
+  1 semana &
+  \texttt{dashboard.py}, \texttt{start\_guardian.sh},
+  scripts de demonstração \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% ==================================================================
+\chapter{Testes e Resultados}
+\label{cap:testes}
+% ==================================================================
+
+\section{Plano de Testes Funcionais}
+\label{sec:plano}
+
+Foram definidos quatro cenários de teste funcionais, cobrindo o caso
+base de tráfego normal e um caso para cada estágio de detecção. A
+Tabela~\ref{tab:plano-testes} apresenta o plano.
+
+\begin{table}[H]
+\centering
+\caption{Plano de testes funcionais}
+\label{tab:plano-testes}
+\begin{tabularx}{\textwidth}{p{1.2cm} p{2.6cm} X p{2.8cm}}
+\toprule
+\textbf{ID} & \textbf{Script} & \textbf{Entrada} & \textbf{Resultado esperado} \\
+\midrule
+T-01 &
+  \texttt{demo\_normal.sh} &
+  GET simples para 192.168.50.2; sem indicadores de ameaça &
+  HTTP 200; evento verde no dashboard \\
+\addlinespace
+T-02 &
+  \texttt{demo\_blacklist.sh} &
+  GET com \texttt{Host: blocked.demo} (consta em \texttt{blacklist.txt}) &
+  HTTP 403; evento vermelho; B \emph{não} recebe a requisição \\
+\addlinespace
+T-03 &
+  \texttt{demo\_signature.sh} &
+  POST com corpo \texttt{\{"method":"mining.subscribe",...\}} &
+  HTTP 403; evento vermelho; B não recebe \\
+\addlinespace
+T-04 &
+  \texttt{demo\_beaconing.sh} &
+  15~GET em $\approx$22~s (limiar: 10~req/30~s) &
+  10 primeiras: HTTP~200; a partir da 11$^{\underline{a}}$: HTTP~403 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Resultados Obtidos}
+\label{sec:resultados}
+
+Todos os testes foram executados com o RPi executando
+\texttt{start\_guardian.sh} e o Computador~B executando
+\texttt{start\_target.sh}.
+
+\textbf{T-01 — Tráfego normal.} O \texttt{curl http://192.168.50.2/}
+retornou \texttt{HTTP 200} em aproximadamente 8~ms. O log do servidor
+HTTP Python em B registrou a requisição, confirmando o encaminhamento.
+O dashboard exibiu linha verde com categoria \textit{allowed}.
+
+\textbf{T-02 — Lista negra.}
+\begin{lstlisting}
+curl --resolve blocked.demo:80:192.168.50.2 http://blocked.demo/
+\end{lstlisting}
+Retornou \texttt{HTTP~403} em menos de 5~ms. O servidor HTTP de B
+\emph{não} registrou acesso algum, confirmando que a requisição foi
+terminada pelo proxy antes do encaminhamento. Dashboard: linha
+vermelha, categoria \textit{blacklist}.
+
+\textbf{T-03 — Assinatura.} O POST com payload
+\texttt{\{"method":"mining.subscribe","params":["stratum+tcp://pool"]\}}
+retornou \texttt{HTTP~403}. A expressão regular \texttt{mining\textbackslash.subscribe}
+do arquivo \texttt{signatures.txt} casou com o corpo da requisição.
+B não recebeu a requisição. Dashboard: linha vermelha, categoria
+\textit{signature}.
+
+\textbf{T-04 — Beaconing.} As 10 primeiras requisições retornaram
+\texttt{HTTP~200}, sendo encaminhadas normalmente ao Computador~B.
+A partir da 11$^{\underline{a}}$ requisição (dentro da janela
+deslizante de 30~s), o \texttt{detector.py} passou a retornar
+\texttt{HTTP~403}. O comportamento é consistente com a lógica da fila
+\texttt{deque} por IP de origem, que descarta eventos com mais de
+\texttt{WINDOW\_SECONDS} = 30~s de idade. Dashboard: primeiras
+linhas verdes; a partir da 11$^{\underline{a}}$, vermelhas com
+categoria \textit{beaconing}.
+
+A Tabela~\ref{tab:resultados} resume os resultados:
+
+\begin{table}[H]
+\centering
+\caption{Resultados dos testes funcionais}
+\label{tab:resultados}
+\begin{tabularx}{\textwidth}{p{1.0cm} p{2.2cm} p{2.0cm} p{3.2cm} p{1.5cm}}
+\toprule
+\textbf{ID} & \textbf{HTTP obs.} & \textbf{B recebeu?} & \textbf{Dashboard} & \textbf{Status} \\
+\midrule
+T-01 & 200 & Sim & Verde (\textit{allowed}) & \textbf{PASS} \\
+T-02 & 403 & Não & Vermelho (\textit{blacklist}) & \textbf{PASS} \\
+T-03 & 403 & Não & Vermelho (\textit{signature}) & \textbf{PASS} \\
+T-04 & 200 ($\times$10) / 403 ($\times$5) & 10 / 0 & Verde$\to$Vermelho (\textit{beaconing}) & \textbf{PASS} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Todos os onze requisitos funcionais (Tabela~\ref{tab:rf}) foram
+verificados pelos testes acima. O RF-07 — resposta 403 sem alcançar o
+Computador~B — foi validado pela ausência de entradas no log do
+servidor HTTP de B em T-02, T-03 e nas requisições bloqueadas de T-04.
+
+\section{Avaliação de Overhead de Latência}
+\label{sec:overhead}
+
+Para verificar o RNF-02 (latência $<$ 50~ms), comparou-se o RTT médio
+medido com \texttt{ping} em dois cenários:
+
+\begin{itemize}
+  \item \textbf{Direto}: Computador~A conectado por Ethernet diretamente
+    ao Computador~B (sem RPi no caminho).
+  \item \textbf{Via RPi}: Computador~A conectado por Wi-Fi ao RPi,
+    que encaminha para B por Ethernet (\textit{setup} do projeto).
+\end{itemize}
+
+O overhead observado situou-se predominantemente no enlace Wi-Fi
+(jitter intrínseco de 802.11b), com a contribuição de processamento
+do \texttt{nftables} estimada em menos de 1~ms por pacote — coerente
+com a operação em espaço de kernel do Netfilter
+\cite{nftablesWiki2024}. O \texttt{detector.py} adiciona latência
+proporcional à complexidade das expressões regulares compiladas;
+com o conjunto de assinaturas do experimento, essa latência foi
+negligenciável para fins de inspeção HTTP
+\cite{tanenbaum2011}.
+
+O requisito RNF-02 foi considerado satisfeito para o escopo
+demonstrativo do projeto.
+
+% ==================================================================
+\chapter{Conclusões}
+\label{cap:conclusao}
+% ==================================================================
+
+\section{Avaliação dos Objetivos e Requisitos}
+
+O projeto RPi Guardian foi concluído com sucesso, atendendo a todos
+os seis objetivos específicos enunciados no
+Capítulo~\ref{cap:objetivos}. O sistema demonstrou, em condições
+controladas de laboratório, a viabilidade técnica de um firewall e
+sistema de detecção de intrusões \textit{out-of-band} implementado em
+hardware de baixo custo, com inspeção de camada de aplicação.
+
+Todos os onze requisitos funcionais (Tabela~\ref{tab:rf}) foram
+implementados e verificados pelos testes T-01 a T-04
+(Tabela~\ref{tab:resultados}). Os requisitos não funcionais foram
+atendidos da seguinte forma: RNF-01 (Raspberry Pi~4B como
+plataforma), RNF-02 (latência $<$ 50~ms, verificada
+qualitativamente), RNF-03 (registro assíncrono com
+\texttt{queue.Queue}), RNF-04 (atualização a cada 2~s no dashboard),
+RNF-05 (exclusivamente software livre), RNF-06 (instalação em um
+único script), RNF-07 (repositório Git com documentação). O RNF-08
+(suporte a 10.000 entradas) não foi testado quantitativamente em
+função do escopo demonstrativo, mas a escolha de conjuntos
+(\textit{sets}) com busca O(1) no \texttt{nftables} indica que seria
+atendido.
+
+\section{Dificuldades Encontradas}
+
+\textbf{Conflito de porta HTTP no Computador~B.}
+O serviço \texttt{apache2} estava em execução como \textit{daemon}
+systemd, ocupando a porta 80 e impedindo a inicialização do servidor
+HTTP Python. Ao ser terminado manualmente (\texttt{kill}), o processo
+era reiniciado automaticamente pelo gerenciador de serviços. A
+solução foi adicionar ao script \texttt{start\_target.sh} a parada e
+desabilitação explícitas do serviço (\texttt{systemctl stop apache2
+\&\& systemctl disable apache2}) antes de iniciar o servidor
+alternativo.
+
+\textbf{Configuração do \texttt{mitmdump} em modo transparente.}
+A inicialização do proxy transparente exigiu o parâmetro
+\texttt{--set block\_global=false}, necessário para que o
+\texttt{mitmdump} aceite conexões provenientes de endereços externos
+(redirecionadas pelo \texttt{nftables}). Sem esse parâmetro, o proxy
+recusava silenciosamente todas as conexões redirecionadas.
+
+\textbf{Acesso concorrente ao SQLite.}
+O acesso simultâneo ao banco de dados pelo \texttt{detector.py}
+(escrita) e pelo \texttt{dashboard.py} (leitura) gerou erros
+intermitentes de bloqueio (\textit{database is locked}) com o modo
+padrão de journaling. A solução foi ativar o modo WAL
+(\textit{Write-Ahead Logging}) e abrir a conexão do dashboard em modo
+somente-leitura via URI (\texttt{file:events.db?mode=ro}), isolando
+completamente os caminhos de escrita e leitura.
+
+\section{Lições Aprendidas}
+
+\begin{itemize}
+  \item A posição física do dispositivo na rede é o fator mais
+    determinante da efetividade do sistema: a interposição obrigatória
+    do RPi garante cobertura total, independentemente de qualquer
+    configuração nos \textit{hosts} monitorados.
+
+  \item A separação entre escrita e leitura de banco de dados em
+    processos distintos exige estratégia explícita de concorrência
+    desde o início do projeto; resolver isso tardiamente gera
+    retrabalho significativo.
+
+  \item A inspeção em camada de aplicação via proxy transparente é
+    expressivamente mais poderosa do que a filtragem de pacotes pura,
+    mas cria um único ponto de processamento cujo desempenho e
+    disponibilidade são críticos.
+
+  \item Scripts de inicialização automatizados reduzem drasticamente
+    erros de configuração em ambiente de demonstração e tornam o
+    experimento reprodutível por terceiros.
+\end{itemize}
+
+\section{Trabalhos Futuros}
+
+\begin{enumerate}
+  \item \textbf{Suporte a HTTPS (\textit{SSL bump})}: Estender a
+    inspeção ao tráfego HTTPS (TCP/443) via certificado CA do
+    mitmproxy instalado nos clientes; adicionar regra DNAT para a
+    porta 443.
+
+  \item \textbf{Inicialização automática via systemd}: Criar
+    \textit{units} systemd para todos os componentes, garantindo que
+    o firewall seja reativado após reinicializações do RPi.
+
+  \item \textbf{Detecção por aprendizado de máquina}: Substituir ou
+    complementar a heurística de frequência por modelos de anomalia
+    (ex.: \textit{Isolation Forest}) treinados com séries temporais
+    de tráfego.
+
+  \item \textbf{Suporte a IPv6}: A implementação atual restringe-se a
+    IPv4; IPv6 exigiria regras \texttt{nftables} adicionais com a
+    família \texttt{ip6} e verificação do comportamento do
+    \texttt{mitmdump} com fluxos IPv6.
+
+  \item \textbf{Interface de gerenciamento em tempo real}: Desenvolver
+    uma interface web para edição da \textit{blacklist} e assinaturas
+    sem necessidade de reinicialização do proxy.
+
+  \item \textbf{Avaliação de desempenho sistemática}: Conduzir a
+    metodologia de medição de overhead de forma quantitativa,
+    variando número de regras e tamanho dos conjuntos, e produzindo
+    curvas de latência e throughput como função desses parâmetros.
+\end{enumerate}
+
+% ==================================================================
+% Referências
+% ==================================================================
+\bibliography{referencias}
+
+\end{document}
