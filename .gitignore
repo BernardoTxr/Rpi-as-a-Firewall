@@ -1,0 +1,25 @@
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Local traffic logs and SQLite runtime state
+guardian/events.db*
+*.log
+
+# LaTeX build intermediates (retain source, bibliography, and final PDF)
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.lof
+*.lot
+*.out
+*.synctex.gz
+*.toc
+
+# Editor and operating-system files
+.DS_Store
+.vscode/
