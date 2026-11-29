@@ -20,7 +20,7 @@ REFRESH_SECONDS = 2
 CATEGORY_LABELS = {
     "blacklist": "Blocked - Blacklist",
     "signature": "Blocked - Signature",
-    "beaconing": "Blocked - Frequency (C2)",
+    "beaconing": "Frequency response replaced",
     "allowed": "Allowed",
 }
 
@@ -65,7 +65,11 @@ def main():
         )
 
     st.title("🛡️ RPi Guardian - Traffic Monitor")
-    st.caption("Out-of-band firewall + IDS - live events from Computer A → B")
+    st.caption("HTTP inspection lab — live events from Computer A → B")
+    st.caption(
+        "Frequency events replace an upstream response; the target may already "
+        "have received the request."
+    )
 
     df = load_events()
 

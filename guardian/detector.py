@@ -1,16 +1,14 @@
-"""RPi Guardian - mitmproxy detection addon (3-stage filtering).
+"""RPi Guardian - mitmproxy HTTP inspection addon.
 
 Loaded by mitmdump in transparent mode:
 
     mitmdump --mode transparent -s detector.py --listen-port 8080
 
-Inspection pipeline (per PRD section 13):
-  Stage 1 - Blacklist : request host matches a known-bad host/IP  -> block
-  Stage 2 - Signature : a regex matches the request URL/headers/body -> block
-  Stage 3 - Frequency : > MAX_REQUESTS to a host in WINDOW seconds  -> block
-
-Allowed requests are forwarded to Computer B and logged as "allowed".
-Every decision is persisted asynchronously to events.db (see db.py).
+The request hook rejects blacklist/signature matches before forwarding.
+It also records timestamps per source IP. The response hook replaces a response
+with 403 when the source exceeds MAX_REQUESTS within WINDOW_SECONDS; the upstream
+request has already happened at that point. This frequency rule is a heuristic,
+not a validated C2 classifier. Events are queued to events.db (see db.py).
 """
 
 import os
@@ -27,9 +25,9 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 BLACKLIST_PATH = os.path.join(_HERE, "blacklist.txt")
 SIGNATURES_PATH = os.path.join(_HERE, "signatures.txt")
 
-# Stage 3: beaconing heuristic.
+# Response-stage request-frequency heuristic.
 WINDOW_SECONDS = 30
-MAX_REQUESTS = 10  # more than this within WINDOW_SECONDS is treated as C2.
+MAX_REQUESTS = 10  # More than this many requests per source IP within the window.
 
 # --- State loaded at startup ---------------------------------------------
 BLACKLIST = set()
@@ -70,8 +68,8 @@ def _load_signatures(path):
     return re.compile(combined, re.IGNORECASE)
 
 
-def load():
-    """Populate detection state. Called by load() hook and at import time."""
+def load(loader=None):
+    """Populate state; accept mitmproxy's loader hook argument."""
     global BLACKLIST, SIGNATURE_RE
     BLACKLIST = _load_blacklist(BLACKLIST_PATH)
     SIGNATURE_RE = _load_signatures(SIGNATURES_PATH)
@@ -112,6 +110,7 @@ def _block(flow, reason, category):
     flow.response = http.Response.make(
         403, f"Blocked: {reason}".encode(), {"Content-Type": "text/plain"}
     )
+    flow.metadata["guardian_blocked"] = True
     db.log_event(
         src_ip=_client_ip(flow),
         host=flow.request.pretty_host,
@@ -157,8 +156,8 @@ def request(flow: http.HTTPFlow):
 
 def response(flow: http.HTTPFlow):
     """Apply the frequency stage; otherwise log the request as allowed."""
-    # If a previous stage already blocked it, that response is our 403.
-    if flow.response is not None and flow.response.status_code == 403:
+    # Skip only our own responses. An upstream 403 is still an inspected event.
+    if flow.metadata.get("guardian_blocked", False):
         return
 
     src_ip = _client_ip(flow)
@@ -173,6 +172,11 @@ def response(flow: http.HTTPFlow):
         category="allowed",
         action="allowed",
     )
+
+
+def done():
+    """Flush queued events when mitmproxy shuts the addon down."""
+    db.stop_writer()
 
 
 # Load detection state when imported by mitmdump.
