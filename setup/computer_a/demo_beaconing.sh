@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Demo 4 - Beaconing / C2 frequency (should be BLOCKED - Stage 3).
+# Demo 4 - Request frequency (response-stage HTTP 403).
 # Fires 15 requests to the same host within ~30s. After more than 10 requests
 # in the 30s window, the proxy flags the source IP as beaconing and starts
-# returning HTTP 403.
+# returning HTTP 403 after receiving the upstream response. Requests may
+# already have reached Computer B; this is not pre-forward prevention.
 set -euo pipefail
 
 TARGET="${TARGET:-192.168.50.2}"
@@ -15,4 +16,4 @@ for i in $(seq 1 "$COUNT"); do
     echo "  request $i -> HTTP $code"
     sleep "$DELAY"
 done
-echo "Check the dashboard: later requests should turn RED 'Blocked - Frequency (C2)'."
+echo "Check the dashboard: later requests should turn RED 'Frequency response replaced'."
