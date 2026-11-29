@@ -26,8 +26,7 @@ echo "==> Freeing port 80 (stopping apache2 / nginx if running) ..."
 for svc in apache2 nginx; do
     if systemctl is-active --quiet "$svc" 2>/dev/null; then
         systemctl stop "$svc"
-        systemctl disable "$svc"
-        echo "    Stopped and disabled $svc."
+        echo "    Stopped $svc for this demonstration (enablement unchanged)."
     fi
 done
 
