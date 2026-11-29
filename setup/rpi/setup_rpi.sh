@@ -18,7 +18,7 @@ REAL_HOME="$(getent passwd "$REAL_USER" | cut -d: -f6)"
 
 echo "==> Installing system packages..."
 apt update
-apt install -y hostapd dnsmasq nftables pipx python3-dev
+apt install -y hostapd dnsmasq nftables pipx python3-dev python3-pip
 
 echo "==> Stopping services while we configure them..."
 systemctl stop hostapd || true
@@ -36,7 +36,8 @@ ip addr replace 192.168.50.1/24 dev eth0
 ip link set eth0 up
 ip addr replace 192.168.4.1/24 dev wlan0
 ip link set wlan0 up
-# Persist across reboot via dhcpcd (Raspberry Pi OS default).
+# Persist addresses when this image uses dhcpcd. Other network managers
+# require their own persistent address configuration (see README.md).
 if [[ -f /etc/dhcpcd.conf ]] && ! grep -q 'RPi Guardian static' /etc/dhcpcd.conf; then
     cat >> /etc/dhcpcd.conf <<'EOF'
 
